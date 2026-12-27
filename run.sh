@@ -99,10 +99,11 @@ build_engine() {
         fi
     fi
 
+    make -C "$ROOT_DIR/src" net
     if [ -n "$EXTRA_MAKE_ARGS" ]; then
-        make -C "$ROOT_DIR/src" -j"$JOBS" "$TARGET" ARCH="$SF_ARCH" COMP="$SF_COMP" "$EXTRA_MAKE_ARGS"
+        CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-DNNUE_EMBEDDING_OFF" make -C "$ROOT_DIR/src" -j"$JOBS" "$TARGET" ARCH="$SF_ARCH" COMP="$SF_COMP" "$EXTRA_MAKE_ARGS"
     else
-        make -C "$ROOT_DIR/src" -j"$JOBS" "$TARGET" ARCH="$SF_ARCH" COMP="$SF_COMP"
+        CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-DNNUE_EMBEDDING_OFF" make -C "$ROOT_DIR/src" -j"$JOBS" "$TARGET" ARCH="$SF_ARCH" COMP="$SF_COMP"
     fi
 }
 

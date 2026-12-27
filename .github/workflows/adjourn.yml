@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: adjourn-${{ github.event.pull_request.number || github.ref }}
+  group: adjourn-${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
