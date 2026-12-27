@@ -46,7 +46,7 @@ jobs:
       - name: Build and run bench via run.sh
         run: |
           ./run.sh bench | tee bench_x86.out
-          echo "::notice title=Bench x86_64::$(tr '\n' ' ' < bench_x86.out)"
+          echo "::notice title=Bench x86_64::$(tail -n 4 bench_x86.out | tr '\n' '|')"
 
       - name: Run CLI unit and integration tests
         run: |
@@ -152,7 +152,7 @@ jobs:
       - name: Build and run bench via run.sh
         run: |
           ./run.sh bench | tee bench_arm64.out
-          echo "::notice title=Bench ARM64::$(tr '\n' ' ' < bench_arm64.out)"
+          echo "::notice title=Bench ARM64::$(tail -n 4 bench_arm64.out | tr '\n' '|')"
 
       - name: Run CLI unit and integration tests
         run: |
@@ -213,6 +213,6 @@ jobs:
             -engine name=Stockfish cmd="$PWD/baseline/src/stockfish" \
             -each proto=uci tc=1+0.02 option.Hash=16 option.Threads=1 \
             -sprt elo0=0 elo1=2 alpha=0.05 beta=0.05 \
-            -ratinginterval 50 -report penta=true | tee fastchess.out
-          SUMMARY=$(grep -E "Score of Adjourn|Elo difference:|SPRT:" fastchess.out | tail -n 5 | tr '\n' ' ')
+            -ratinginterval 50 -report penta=true 2>&1 | tee fastchess.out
+          SUMMARY=$(tail -n 22 fastchess.out | tr '\n' '|')
           echo "::notice title=Fastchess::${SUMMARY}"
