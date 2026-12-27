@@ -1,4 +1,4 @@
-# Kairos Strength Experiments
+# Adjourn Strength Experiments
 
 ## Environment & Constraints
 
@@ -31,7 +31,7 @@ No baseline match or SPRT experiments were run in this environment because:
 1. Official `nn-36f9fbc7c134.nnue` cannot be fetched through the sandbox egress allowlist.
 2. Available compute (1 physical core / 2 logical threads) cannot complete statistically significant Stockfish-level SPRT matches within session limits.
 
-No engine changes were made in `src/`. Kairos engine strength is currently **identical to unmodified Stockfish `2ff5946`**; no strength improvement is claimed.
+No engine changes were made in `src/`. Adjourn engine strength is currently **identical to unmodified Stockfish `2ff5946`**; no strength improvement is claimed.
 
 | ID | Change | Base | Games | W / D / L | Elo (95% CI) | LLR | Status |
 |---|---|---|---|---|---|---|---|

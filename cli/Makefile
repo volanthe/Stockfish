@@ -4,10 +4,10 @@ LDFLAGS ?=
 
 SRCS = main.cpp chess.cpp uci_client.cpp
 OBJS = $(SRCS:.cpp=.o)
-TARGET = kairos-cli
+TARGET = adjourn-cli
 
 TEST_SRCS = tests.cpp chess.cpp uci_client.cpp
-TEST_TARGET = kairos-tests
+TEST_TARGET = adjourn-tests
 
 all: $(TARGET)
 

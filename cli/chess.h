@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-namespace kairos {
+namespace adjourn {
 
 enum Color { WHITE = 0, BLACK = 1 };
 

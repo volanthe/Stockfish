@@ -27,7 +27,7 @@ std::string lower(std::string s) {
     return s;
 }
 
-bool prompt_ram_limit(kairos::StdinReader& reader, int& ram_mb) {
+bool prompt_ram_limit(adjourn::StdinReader& reader, int& ram_mb) {
     for (;;) {
         std::cout << "\nTotal RAM limit:\n"
                   << "  1) 256 MB\n"
@@ -54,7 +54,7 @@ bool prompt_ram_limit(kairos::StdinReader& reader, int& ram_mb) {
     }
 }
 
-bool prompt_thinking_time(kairos::StdinReader& reader, int& movetime_ms) {
+bool prompt_thinking_time(adjourn::StdinReader& reader, int& movetime_ms) {
     for (;;) {
         std::cout << "\nThinking time:\n"
                   << "  1) 3s\n"
@@ -86,7 +86,7 @@ bool prompt_thinking_time(kairos::StdinReader& reader, int& movetime_ms) {
     }
 }
 
-std::string format_eval(const kairos::SearchResult& res) {
+std::string format_eval(const adjourn::SearchResult& res) {
     if (!res.has_score)
         return "n/a";
     if (res.is_mate) {
@@ -109,13 +109,14 @@ int main(int argc, char* argv[]) {
     if (argc > 1 && argv[1][0] != '\0')
         engine_path = argv[1];
 
-    const char* eval_env = std::getenv("KAIROS_EVAL_FILE");
+    const char* eval_env = std::getenv("ADJOURN_EVAL_FILE");
     std::string eval_override = eval_env ? eval_env : "";
 
-    std::cout << "Kairos Chess Terminal\n"
+    std::cout << "Adjourn Chess Terminal\n"
+              << "One position. One move.\n"
               << "Based on Stockfish. Not for use in games against people who do not know about it.\n";
 
-    kairos::StdinReader reader(0);
+    adjourn::StdinReader reader(0);
 
     int ram_limit_mb = 512;
     if (!prompt_ram_limit(reader, ram_limit_mb))
@@ -125,8 +126,8 @@ int main(int argc, char* argv[]) {
     if (!prompt_thinking_time(reader, movetime_ms))
         return 0;
 
-    kairos::UciClient client;
-    kairos::MemoryConfig mem;
+    adjourn::UciClient client;
+    adjourn::MemoryConfig mem;
     std::string err;
     if (!client.start(engine_path, ram_limit_mb, eval_override, mem, err)) {
         std::cerr << "Error starting engine (" << engine_path << "): " << err << "\n";
@@ -153,14 +154,14 @@ int main(int argc, char* argv[]) {
         if (cmd == "quit" || cmd == "exit" || cmd == "q")
             break;
 
-        kairos::FenValidation val = kairos::parse_and_validate_fen(fen);
+        adjourn::FenValidation val = adjourn::parse_and_validate_fen(fen);
         if (!val.valid) {
             std::cout << val.error << "\n";
             continue;
         }
 
-        if (kairos::generate_legal_moves(val.pos).empty()) {
-            bool in_check = kairos::is_in_check(val.pos, val.pos.side_to_move);
+        if (adjourn::generate_legal_moves(val.pos).empty()) {
+            bool in_check = adjourn::is_in_check(val.pos, val.pos.side_to_move);
             std::cout << "Best move : (none) [" << (in_check ? "checkmate" : "stalemate") << "]\n"
                       << "Depth     : 0\n"
                       << "Evaluation: " << (in_check ? "Mate in 0" : "0.00") << "\n";
@@ -170,14 +171,14 @@ int main(int argc, char* argv[]) {
         if (movetime_ms == 0)
             std::cout << "Searching... Press Enter to stop." << std::endl;
 
-        kairos::SearchResult res = client.search(fen, movetime_ms, &reader);
+        adjourn::SearchResult res = client.search(fen, movetime_ms, &reader);
         if (!res.ok) {
             std::cerr << "Search error: " << res.error << "\n";
             break;
         }
 
-        auto squares = kairos::split_uci_squares(res.bestmove);
-        auto san = kairos::uci_move_to_san(val.pos, res.bestmove);
+        auto squares = adjourn::split_uci_squares(res.bestmove);
+        auto san = adjourn::uci_move_to_san(val.pos, res.bestmove);
 
         if (squares.has_value()) {
             std::cout << "Best move : " << squares->first << " to " << squares->second;

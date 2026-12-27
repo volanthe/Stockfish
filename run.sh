@@ -52,4 +52,4 @@ fi
 
 make -s -C "$ROOT_DIR/cli" -j"$JOBS" CXX="$CLI_CXX"
 
-exec "$ROOT_DIR/cli/kairos-cli" "$ROOT_DIR/src/stockfish" "$@"
+exec "$ROOT_DIR/cli/adjourn-cli" "$ROOT_DIR/src/stockfish" "$@"

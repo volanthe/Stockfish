@@ -4,7 +4,7 @@
 #include <cctype>
 #include <sstream>
 
-namespace kairos {
+namespace adjourn {
 
 namespace {
 

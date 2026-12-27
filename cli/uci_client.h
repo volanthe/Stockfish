@@ -3,7 +3,7 @@
 #include <sys/types.h>
 #include <string>
 
-namespace kairos {
+namespace adjourn {
 
 struct SearchResult {
     bool ok = false;

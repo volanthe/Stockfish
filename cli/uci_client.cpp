@@ -12,7 +12,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-namespace kairos {
+namespace adjourn {
 
 StdinReader::StdinReader(int fd) : fd_(fd) {}
 
