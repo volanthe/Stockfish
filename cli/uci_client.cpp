@@ -4,8 +4,10 @@
 #include <cctype>
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <poll.h>
 #include <sstream>
@@ -13,6 +15,21 @@
 #include <unistd.h>
 
 namespace adjourn {
+
+namespace {
+
+bool has_magic_bytes(const std::filesystem::path& file_path, const uint8_t magic[4]) {
+    std::ifstream in(file_path, std::ios::binary);
+    if (!in)
+        return false;
+    uint8_t buf[4] = {};
+    in.read(reinterpret_cast<char*>(buf), 4);
+    if (in.gcount() != 4)
+        return false;
+    return std::memcmp(buf, magic, 4) == 0;
+}
+
+}
 
 StdinReader::StdinReader(int fd) : fd_(fd) {}
 
@@ -114,6 +131,41 @@ int derive_hash_mb(int ram_limit_mb,
     long budget_kb = total_limit_kb - non_hash_engine_kb - cli_kb - margin_kb;
     int hash_mb = static_cast<int>(budget_kb / 1024L);
     return std::max(1, hash_mb);
+}
+
+SyzygyScan scan_syzygy_directory(const std::string& path) {
+    SyzygyScan scan;
+    if (path.empty())
+        return scan;
+    std::error_code ec;
+    std::filesystem::path dir(path);
+    if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec))
+        return scan;
+
+    static constexpr uint8_t wdl_magic[4] = {0x71, 0xE8, 0x23, 0x5D};
+    static constexpr uint8_t dtz_magic[4] = {0xD7, 0x66, 0x0C, 0xA5};
+
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec)
+            break;
+        if (!entry.is_regular_file(ec))
+            continue;
+        std::string ext = entry.path().extension().string();
+        if (ext == ".rtbw") {
+            if (has_magic_bytes(entry.path(), wdl_magic))
+                ++scan.valid_wdl;
+            else
+                ++scan.invalid_files;
+        } else if (ext == ".rtbz") {
+            if (has_magic_bytes(entry.path(), dtz_magic))
+                ++scan.valid_dtz;
+            else
+                ++scan.invalid_files;
+        }
+    }
+
+    scan.usable = (scan.valid_wdl > 0 && scan.invalid_files == 0);
+    return scan;
 }
 
 bool parse_info_line(const std::string& line,
@@ -255,6 +307,7 @@ bool UciClient::wait_for_token(const std::string& expected, int timeout_ms) {
 bool UciClient::start(const std::string& engine_path,
                       int ram_limit_mb,
                       const std::string& eval_file_override,
+                      const std::string& syzygy_path,
                       MemoryConfig& mem_out,
                       std::string& error_out) {
     stop();
@@ -300,6 +353,9 @@ bool UciClient::start(const std::string& engine_path,
     to_engine_fd_ = in_pipe[1];
     from_engine_fd_ = out_pipe[0];
     engine_buffer_.clear();
+    ram_limit_mb_ = ram_limit_mb;
+    current_hash_mb_ = 16;
+    syzygy_active_ = false;
 
     if (!send_command("uci") || !wait_for_token("uciok", 15000)) {
         error_out = "Engine failed to respond to uci.";
@@ -315,6 +371,17 @@ bool UciClient::start(const std::string& engine_path,
         }
     }
 
+    SyzygyScan tb_scan = scan_syzygy_directory(syzygy_path);
+    if (tb_scan.usable) {
+        if (!send_command("setoption name SyzygyPath value " + syzygy_path)
+            || !send_command("setoption name SyzygyProbeLimit value 5")) {
+            error_out = "Failed to set Syzygy options.";
+            stop();
+            return false;
+        }
+        syzygy_active_ = true;
+    }
+
     if (!send_command("setoption name Hash value 1")
         || !send_command("isready")
         || !wait_for_token("readyok", 15000)) {
@@ -325,7 +392,8 @@ bool UciClient::start(const std::string& engine_path,
 
     long base_rss = read_process_rss_kb(pid_);
     long cli_rss = read_process_rss_kb(::getpid());
-    int hash_mb = derive_hash_mb(ram_limit_mb, base_rss, cli_rss, 1, 16);
+    int margin_mb = syzygy_active_ ? 28 : 16;
+    int hash_mb = derive_hash_mb(ram_limit_mb, base_rss, cli_rss, 1, margin_mb);
 
     if (!send_command("setoption name Hash value " + std::to_string(hash_mb))
         || !send_command("isready")
@@ -335,32 +403,52 @@ bool UciClient::start(const std::string& engine_path,
         return false;
     }
 
-    long final_rss = read_process_rss_kb(pid_);
-    cli_rss = read_process_rss_kb(::getpid());
-    const long limit_kb = static_cast<long>(ram_limit_mb) * 1024L;
-
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (final_rss <= 0 || final_rss + std::max(0L, cli_rss) <= limit_kb || hash_mb <= 1)
-            break;
-        long excess_kb = final_rss + std::max(0L, cli_rss) - limit_kb;
-        int reduce_mb = static_cast<int>((excess_kb + 1023L) / 1024L) + 4;
-        hash_mb = std::max(1, hash_mb - reduce_mb);
-        if (!send_command("setoption name Hash value " + std::to_string(hash_mb))
-            || !send_command("isready")
-            || !wait_for_token("readyok", 15000)) {
-            error_out = "Engine failed while adjusting Hash within RAM limit.";
-            stop();
-            return false;
-        }
-        final_rss = read_process_rss_kb(pid_);
-        cli_rss = read_process_rss_kb(::getpid());
+    current_hash_mb_ = hash_mb;
+    if (!enforce_ram_limit()) {
+        error_out = "Engine failed while adjusting Hash within RAM limit.";
+        stop();
+        return false;
     }
 
     mem_out.ram_limit_mb = ram_limit_mb;
     mem_out.base_rss_kb = base_rss;
-    mem_out.cli_rss_kb = cli_rss;
-    mem_out.hash_mb = hash_mb;
-    mem_out.final_rss_kb = final_rss;
+    mem_out.cli_rss_kb = read_process_rss_kb(::getpid());
+    mem_out.hash_mb = current_hash_mb_;
+    mem_out.final_rss_kb = read_process_rss_kb(pid_);
+    mem_out.syzygy_enabled = syzygy_active_;
+    mem_out.syzygy_files = tb_scan.valid_wdl + tb_scan.valid_dtz;
+    return true;
+}
+
+bool UciClient::enforce_ram_limit() {
+    if (pid_ <= 0)
+        return false;
+    const long limit_kb = static_cast<long>(ram_limit_mb_) * 1024L;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        long engine_rss = read_process_rss_kb(pid_);
+        long cli_rss = read_process_rss_kb(::getpid());
+        if (engine_rss <= 0 || engine_rss + std::max(0L, cli_rss) <= limit_kb)
+            return true;
+        if (current_hash_mb_ > 1) {
+            long excess_kb = engine_rss + std::max(0L, cli_rss) - limit_kb;
+            int reduce_mb = static_cast<int>((excess_kb + 1023L) / 1024L) + 4;
+            current_hash_mb_ = std::max(1, current_hash_mb_ - reduce_mb);
+            if (!send_command("setoption name Hash value " + std::to_string(current_hash_mb_))
+                || !send_command("isready")
+                || !wait_for_token("readyok", 15000)) {
+                return false;
+            }
+        } else if (syzygy_active_) {
+            syzygy_active_ = false;
+            if (!send_command("setoption name SyzygyPath value ")
+                || !send_command("isready")
+                || !wait_for_token("readyok", 15000)) {
+                return false;
+            }
+        } else {
+            return true;
+        }
+    }
     return true;
 }
 
@@ -416,6 +504,7 @@ SearchResult UciClient::search(const std::string& fen, int movetime_ms, StdinRea
                 if (parse_bestmove_line(line, bm)) {
                     res.ok = true;
                     res.bestmove = bm;
+                    enforce_ram_limit();
                     return res;
                 }
             }

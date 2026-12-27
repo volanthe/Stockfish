@@ -2,6 +2,8 @@
 #include "uci_client.h"
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <unistd.h>
@@ -135,15 +137,43 @@ void test_san_formatting() {
     check(sq.has_value() && sq->first == "e7" && sq->second == "e8", "split uci squares");
 }
 
-void test_memory_and_uci_parsing() {
+void test_memory_syzygy_and_uci_parsing() {
     long self_rss = adjourn::read_process_rss_kb(getpid());
     check(self_rss > 0, "read_process_rss_kb returns positive RSS for self");
 
     int h512 = adjourn::derive_hash_mb(512, 180L * 1024L, 4L * 1024L, 1, 16);
     check(h512 == 313, "derive_hash_mb for 512MB limit");
 
+    int h_syz = adjourn::derive_hash_mb(512, 180L * 1024L, 4L * 1024L, 1, 28);
+    check(h_syz == 301, "derive_hash_mb reserves syzygy margin");
+
     int h_min = adjourn::derive_hash_mb(128, 180L * 1024L, 4L * 1024L, 1, 16);
     check(h_min == 1, "derive_hash_mb clamps to >= 1");
+
+    std::filesystem::path tmp_tb = std::filesystem::temp_directory_path()
+                                 / ("adjourn_tb_test_" + std::to_string(getpid()));
+    std::filesystem::create_directories(tmp_tb);
+    check(!adjourn::scan_syzygy_directory(tmp_tb.string()).usable, "empty syzygy dir not usable");
+
+    {
+        std::ofstream wdl(tmp_tb / "KQvK.rtbw", std::ios::binary);
+        const char wdl_magic[4] = {0x71, static_cast<char>(0xE8), 0x23, 0x5D};
+        wdl.write(wdl_magic, 4);
+        std::ofstream dtz(tmp_tb / "KQvK.rtbz", std::ios::binary);
+        const char dtz_magic[4] = {static_cast<char>(0xD7), 0x66, 0x0C, static_cast<char>(0xA5)};
+        dtz.write(dtz_magic, 4);
+    }
+    auto good_tb = adjourn::scan_syzygy_directory(tmp_tb.string());
+    check(good_tb.usable && good_tb.valid_wdl == 1 && good_tb.valid_dtz == 1,
+          "valid syzygy magic accepted");
+
+    {
+        std::ofstream bad(tmp_tb / "KRvK.rtbw", std::ios::binary);
+        bad.write("BAD!", 4);
+    }
+    auto bad_tb = adjourn::scan_syzygy_directory(tmp_tb.string());
+    check(!bad_tb.usable && bad_tb.invalid_files == 1, "corrupt syzygy file rejected");
+    std::filesystem::remove_all(tmp_tb);
 
     int depth = 0;
     bool has_score = false;
@@ -183,14 +213,15 @@ void test_memory_and_uci_parsing() {
 void test_uci_integration_if_configured() {
     const char* engine_env = std::getenv("ADJOURN_TEST_ENGINE");
     const char* eval_env = std::getenv("ADJOURN_EVAL_FILE");
+    const char* syz_env = std::getenv("ADJOURN_SYZYGY_PATH");
     if (!engine_env)
         return;
 
     adjourn::UciClient client;
     adjourn::MemoryConfig mem;
     std::string err;
-    bool started = client.start(engine_env, 256, eval_env ? eval_env : "", mem, err);
-    check(started, std::string("uci start failed: ") + err);
+    bool started = client.start(engine_env, 256, eval_env ? eval_env : "", syz_env ? syz_env : "", mem, err);
+    check(started, std::string("uci 256MB start failed: ") + err);
     if (!started)
         return;
 
@@ -225,15 +256,17 @@ void test_uci_integration_if_configured() {
 
     client.stop();
 
-    adjourn::UciClient client512;
-    adjourn::MemoryConfig mem512;
-    bool started512 = client512.start(engine_env, 512, eval_env ? eval_env : "", mem512, err);
-    check(started512, std::string("uci 512MB start failed: ") + err);
-    if (started512) {
-        check(mem512.hash_mb > mem.hash_mb, "512MB limit gives larger Hash than 256MB");
-        check(mem512.final_rss_kb + mem512.cli_rss_kb <= 512L * 1024L,
-              "total rss within 512MB limit");
-        client512.stop();
+    for (int limit_mb : {512, 1024}) {
+        adjourn::UciClient client_n;
+        adjourn::MemoryConfig mem_n;
+        bool ok_n = client_n.start(engine_env, limit_mb, eval_env ? eval_env : "", syz_env ? syz_env : "", mem_n, err);
+        check(ok_n, std::string("uci start failed at limit ") + std::to_string(limit_mb));
+        if (ok_n) {
+            check(mem_n.hash_mb > mem.hash_mb, "larger RAM limit gives larger Hash than 256MB");
+            check(mem_n.final_rss_kb + mem_n.cli_rss_kb <= static_cast<long>(limit_mb) * 1024L,
+                  "total rss within limit");
+            client_n.stop();
+        }
     }
 }
 
@@ -242,7 +275,7 @@ void test_uci_integration_if_configured() {
 int main() {
     test_fen_validation();
     test_san_formatting();
-    test_memory_and_uci_parsing();
+    test_memory_syzygy_and_uci_parsing();
     test_uci_integration_if_configured();
     if (failures > 0) {
         std::cerr << failures << " test(s) failed.\n";

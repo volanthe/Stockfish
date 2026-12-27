@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -25,6 +26,16 @@ std::string lower(std::string s) {
     for (char& ch : s)
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     return s;
+}
+
+std::string resolve_syzygy_path() {
+    const char* env = std::getenv("ADJOURN_SYZYGY_PATH");
+    if (env && env[0] != '\0')
+        return std::string(env);
+    std::error_code ec;
+    if (std::filesystem::is_directory("syzygy", ec))
+        return "syzygy";
+    return "";
 }
 
 bool prompt_ram_limit(adjourn::StdinReader& reader, int& ram_mb) {
@@ -111,6 +122,7 @@ int main(int argc, char* argv[]) {
 
     const char* eval_env = std::getenv("ADJOURN_EVAL_FILE");
     std::string eval_override = eval_env ? eval_env : "";
+    std::string syzygy_path = resolve_syzygy_path();
 
     std::cout << "Adjourn Chess Terminal\n"
               << "One position. One move.\n"
@@ -126,10 +138,19 @@ int main(int argc, char* argv[]) {
     if (!prompt_thinking_time(reader, movetime_ms))
         return 0;
 
+    if (!syzygy_path.empty()) {
+        auto tb = adjourn::scan_syzygy_directory(syzygy_path);
+        if (tb.invalid_files > 0) {
+            std::cout << "\nWarning: invalid Syzygy file(s) in " << syzygy_path
+                      << "; Syzygy disabled.\n";
+            syzygy_path.clear();
+        }
+    }
+
     adjourn::UciClient client;
     adjourn::MemoryConfig mem;
     std::string err;
-    if (!client.start(engine_path, ram_limit_mb, eval_override, mem, err)) {
+    if (!client.start(engine_path, ram_limit_mb, eval_override, syzygy_path, mem, err)) {
         std::cerr << "Error starting engine (" << engine_path << "): " << err << "\n";
         return 1;
     }
@@ -138,7 +159,9 @@ int main(int argc, char* argv[]) {
     long base_mb = (mem.base_rss_kb + 512L) / 1024L;
     std::cout << "\nEngine ready (base RSS: " << base_mb
               << " MB, Hash: " << mem.hash_mb
-              << " MB, total RSS: " << total_mb << " MB / " << mem.ram_limit_mb << " MB)\n";
+              << " MB, total RSS: " << total_mb << " MB / " << mem.ram_limit_mb << " MB"
+              << ", Syzygy: " << (mem.syzygy_enabled ? (std::to_string(mem.syzygy_files) + " files") : "off")
+              << ")\n";
 
     for (;;) {
         std::cout << "\nFEN (or 'quit' to exit): " << std::flush;

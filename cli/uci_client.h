@@ -21,6 +21,15 @@ struct MemoryConfig {
     long cli_rss_kb = 0;
     int hash_mb = 16;
     long final_rss_kb = 0;
+    bool syzygy_enabled = false;
+    int syzygy_files = 0;
+};
+
+struct SyzygyScan {
+    bool usable = false;
+    int valid_wdl = 0;
+    int valid_dtz = 0;
+    int invalid_files = 0;
 };
 
 class StdinReader {
@@ -43,6 +52,8 @@ int derive_hash_mb(int ram_limit_mb,
                    int baseline_hash_mb = 1,
                    int safety_margin_mb = 16);
 
+SyzygyScan scan_syzygy_directory(const std::string& path);
+
 bool parse_info_line(const std::string& line,
                      int& depth,
                      bool& has_score,
@@ -63,11 +74,13 @@ class UciClient {
     bool start(const std::string& engine_path,
                int ram_limit_mb,
                const std::string& eval_file_override,
+               const std::string& syzygy_path,
                MemoryConfig& mem_out,
                std::string& error_out);
 
     SearchResult search(const std::string& fen, int movetime_ms, StdinReader* stop_reader);
 
+    bool enforce_ram_limit();
     long current_engine_rss_kb() const;
     void stop();
 
@@ -80,6 +93,9 @@ class UciClient {
     int to_engine_fd_ = -1;
     int from_engine_fd_ = -1;
     std::string engine_buffer_;
+    int ram_limit_mb_ = 512;
+    int current_hash_mb_ = 16;
+    bool syzygy_active_ = false;
 };
 
 }
