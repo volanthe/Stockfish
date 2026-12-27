@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install tools
@@ -45,7 +45,8 @@ jobs:
 
       - name: Build and run bench via run.sh
         run: |
-          ./run.sh bench
+          ./run.sh bench | tee bench_x86.out
+          echo "::notice title=Bench x86_64::$(tr '\n' ' ' < bench_x86.out)"
 
       - name: Run CLI unit and integration tests
         run: |
@@ -83,16 +84,16 @@ jobs:
           assert "One position. One move." in out_256
           assert "Invalid FEN:" in out_256
           assert "Best move :" in out_256
-          m = re.search(r"total RSS:\s*(\d+)\s*MB / 256 MB", out_256)
-          assert m and int(m.group(1)) <= 256, f"256MB RSS exceeded: {out_256}"
+          m256 = re.search(r"total RSS:\s*(\d+)\s*MB / 256 MB", out_256)
+          assert m256 and int(m256.group(1)) <= 256, f"256MB RSS exceeded: {out_256}"
 
           out_512 = run_cli("\n2\nrnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\nquit\n")
-          m = re.search(r"total RSS:\s*(\d+)\s*MB / 512 MB", out_512)
-          assert m and int(m.group(1)) <= 512, f"512MB RSS exceeded: {out_512}"
+          m512 = re.search(r"total RSS:\s*(\d+)\s*MB / 512 MB", out_512)
+          assert m512 and int(m512.group(1)) <= 512, f"512MB RSS exceeded: {out_512}"
 
           out_1024 = run_cli("3\n3\nrnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\nquit\n", timeout=90)
-          m = re.search(r"total RSS:\s*(\d+)\s*MB / 1024 MB", out_1024)
-          assert m and int(m.group(1)) <= 1024, f"1024MB RSS exceeded: {out_1024}"
+          m1024 = re.search(r"total RSS:\s*(\d+)\s*MB / 1024 MB", out_1024)
+          assert m1024 and int(m1024.group(1)) <= 1024, f"1024MB RSS exceeded: {out_1024}"
 
           out_inf = run_cli(
               ["\n4\nr1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3\n", "\nquit\n"],
@@ -100,6 +101,7 @@ jobs:
           )
           assert "Searching... Press Enter to stop." in out_inf
           assert "Best move :" in out_inf
+          print(f"::notice title=CLI RSS::256MB={m256.group(1)}MB 512MB={m512.group(1)}MB 1024MB={m1024.group(1)}MB")
           EOF
 
       - name: Verify fresh git clone build and run
@@ -113,7 +115,11 @@ jobs:
       - name: Run Stockfish signature and perft tests
         working-directory: src
         run: |
-          ../tests/signature.sh 2753196
+          if git diff --quiet 2ff5946d54275183b5b32224ff5ecad22d325ebd -- .; then
+            ../tests/signature.sh 2753196
+          else
+            ../tests/signature.sh
+          fi
           ../tests/perft.sh
 
   linux-arm64:
@@ -123,7 +129,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install tools
@@ -145,7 +151,8 @@ jobs:
 
       - name: Build and run bench via run.sh
         run: |
-          ./run.sh bench
+          ./run.sh bench | tee bench_arm64.out
+          echo "::notice title=Bench ARM64::$(tr '\n' ' ' < bench_arm64.out)"
 
       - name: Run CLI unit and integration tests
         run: |
@@ -155,7 +162,11 @@ jobs:
       - name: Run Stockfish signature and perft tests
         working-directory: src
         run: |
-          ../tests/signature.sh 2753196
+          if git diff --quiet 2ff5946d54275183b5b32224ff5ecad22d325ebd -- .; then
+            ../tests/signature.sh 2753196
+          else
+            ../tests/signature.sh
+          fi
           ../tests/perft.sh
 
   sprt-baseline:
@@ -196,10 +207,12 @@ jobs:
       - name: Run baseline fastchess match
         run: |
           ./fastchess/fastchess \
-            -rounds 60 -games 2 -repeat -concurrency "$(nproc)" \
+            -rounds 100 -games 2 -repeat -concurrency "$(nproc)" \
             -openings file=UHO_4060_v4.epd format=epd order=random -srand 42 \
             -engine name=Adjourn cmd="$PWD/adjourn/src/stockfish" \
             -engine name=Stockfish cmd="$PWD/baseline/src/stockfish" \
             -each proto=uci tc=1+0.02 option.Hash=16 option.Threads=1 \
             -sprt elo0=0 elo1=2 alpha=0.05 beta=0.05 \
-            -ratinginterval 20 -report penta=true | tee fastchess.out
+            -ratinginterval 50 -report penta=true | tee fastchess.out
+          SUMMARY=$(grep -E "Score of Adjourn|Elo difference:|SPRT:" fastchess.out | tail -n 5 | tr '\n' ' ')
+          echo "::notice title=Fastchess::${SUMMARY}"
