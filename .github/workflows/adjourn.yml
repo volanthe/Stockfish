@@ -1,0 +1,218 @@
+name: Adjourn CI
+on:
+  push:
+    branches:
+      - master
+      - 'arena/**'
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adjourn-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y expect
+
+      - name: Fetch and verify official NNUE
+        run: |
+          make -C src net
+          NNUE_FILE=$(sed -n 's/^#define EvalFileDefaultName "\([^"]*\)".*/\1/p' src/evaluate.h)
+          EXPECTED_PREFIX=$(printf '%s' "$NNUE_FILE" | sed 's/^nn-\([0-9a-f]\{12\}\)\.nnue$/\1/')
+          ACTUAL_HASH=$(sha256sum "src/$NNUE_FILE" | awk '{print $1}')
+          echo "NNUE=$NNUE_FILE SHA256=$ACTUAL_HASH"
+          case "$ACTUAL_HASH" in
+            "$EXPECTED_PREFIX"*) echo "Checksum verified." ;;
+            *) echo "Checksum mismatch!"; exit 1 ;;
+          esac
+
+      - name: Build and run bench via run.sh
+        run: |
+          ./run.sh bench | tee bench_x86.out
+          echo "::notice title=Bench x86_64::$(tail -n 4 bench_x86.out | tr '\n' '|')"
+
+      - name: Run CLI unit and integration tests
+        run: |
+          make -C cli -j"$(nproc)"
+          ADJOURN_TEST_ENGINE="$PWD/src/stockfish" make -C cli test
+
+      - name: Verify RAM limits, thinking times, and bad FEN via run.sh
+        run: |
+          python3 - << 'EOF'
+          import os, re, subprocess, time
+
+          def run_cli(inputs, hold_enter=False, timeout=60):
+              p = subprocess.Popen(
+                  ["./run.sh"],
+                  stdin=subprocess.PIPE,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.PIPE,
+                  text=True,
+                  bufsize=1,
+              )
+              if hold_enter:
+                  p.stdin.write(inputs[0])
+                  p.stdin.flush()
+                  time.sleep(1.5)
+                  p.stdin.write(inputs[1])
+                  p.stdin.flush()
+                  out, err = p.communicate(timeout=timeout)
+              else:
+                  out, err = p.communicate(inputs, timeout=timeout)
+              assert p.returncode == 0, f"rc={p.returncode}\nOUT:\n{out}\nERR:\n{err}"
+              return out
+
+          out_256 = run_cli("1\n1\nnot a valid fen\nrnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\nquit\n")
+          print(out_256)
+          assert "One position. One move." in out_256
+          assert "Invalid FEN:" in out_256
+          assert "Best move :" in out_256
+          m256 = re.search(r"total RSS:\s*(\d+)\s*MB / 256 MB", out_256)
+          assert m256 and int(m256.group(1)) <= 256, f"256MB RSS exceeded: {out_256}"
+
+          out_512 = run_cli("\n2\nrnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\nquit\n")
+          m512 = re.search(r"total RSS:\s*(\d+)\s*MB / 512 MB", out_512)
+          assert m512 and int(m512.group(1)) <= 512, f"512MB RSS exceeded: {out_512}"
+
+          out_1024 = run_cli("3\n3\nrnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\nquit\n", timeout=90)
+          m1024 = re.search(r"total RSS:\s*(\d+)\s*MB / 1024 MB", out_1024)
+          assert m1024 and int(m1024.group(1)) <= 1024, f"1024MB RSS exceeded: {out_1024}"
+
+          out_inf = run_cli(
+              ["\n4\nr1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3\n", "\nquit\n"],
+              hold_enter=True,
+          )
+          assert "Searching... Press Enter to stop." in out_inf
+          assert "Best move :" in out_inf
+          print(f"::notice title=CLI RSS::256MB={m256.group(1)}MB 512MB={m512.group(1)}MB 1024MB={m1024.group(1)}MB")
+          EOF
+
+      - name: Verify fresh git clone build and run
+        run: |
+          TMP_CLONE=$(mktemp -d)
+          git clone --depth 1 "file://$PWD" "$TMP_CLONE/adjourn"
+          cd "$TMP_CLONE/adjourn"
+          printf "\n1\nrnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\nquit\n" | ./run.sh
+          rm -rf "$TMP_CLONE"
+
+      - name: Run Stockfish signature and perft tests
+        working-directory: src
+        run: |
+          if git diff --quiet 2ff5946d54275183b5b32224ff5ecad22d325ebd -- .; then
+            ../tests/signature.sh 2753196
+          else
+            ../tests/signature.sh
+          fi
+          ../tests/perft.sh
+
+  linux-arm64:
+    name: Linux ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y expect
+
+      - name: Fetch and verify official NNUE
+        run: |
+          make -C src net
+          NNUE_FILE=$(sed -n 's/^#define EvalFileDefaultName "\([^"]*\)".*/\1/p' src/evaluate.h)
+          EXPECTED_PREFIX=$(printf '%s' "$NNUE_FILE" | sed 's/^nn-\([0-9a-f]\{12\}\)\.nnue$/\1/')
+          ACTUAL_HASH=$(sha256sum "src/$NNUE_FILE" | awk '{print $1}')
+          echo "NNUE=$NNUE_FILE SHA256=$ACTUAL_HASH"
+          case "$ACTUAL_HASH" in
+            "$EXPECTED_PREFIX"*) echo "Checksum verified." ;;
+            *) echo "Checksum mismatch!"; exit 1 ;;
+          esac
+
+      - name: Build and run bench via run.sh
+        run: |
+          ./run.sh bench | tee bench_arm64.out
+          echo "::notice title=Bench ARM64::$(tail -n 4 bench_arm64.out | tr '\n' '|')"
+
+      - name: Run CLI unit and integration tests
+        run: |
+          make -C cli -j"$(nproc)"
+          ADJOURN_TEST_ENGINE="$PWD/src/stockfish" make -C cli test
+
+      - name: Run Stockfish signature and perft tests
+        working-directory: src
+        run: |
+          if git diff --quiet 2ff5946d54275183b5b32224ff5ecad22d325ebd -- .; then
+            ../tests/signature.sh 2753196
+          else
+            ../tests/signature.sh
+          fi
+          ../tests/perft.sh
+
+  sprt-baseline:
+    name: Fastchess Baseline Match
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: adjourn
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: Disservin/fastchess
+          ref: 894616028492ae6114835195f14a899f6fa237d3
+          persist-credentials: false
+          path: fastchess
+
+      - name: Build fastchess
+        working-directory: fastchess
+        run: make -j"$(nproc)"
+
+      - name: Fetch NNUE and opening book
+        run: |
+          make -C adjourn/src net
+          curl -fsSL -o UHO_4060_v4.epd.zip https://github.com/official-stockfish/books/raw/master/UHO_4060_v4.epd.zip
+          unzip -o UHO_4060_v4.epd.zip
+
+      - name: Build baseline Stockfish and Adjourn
+        run: |
+          git -C adjourn worktree add ../baseline 2ff5946d54275183b5b32224ff5ecad22d325ebd
+          cp adjourn/src/nn-*.nnue baseline/src/
+          make -C baseline/src -j"$(nproc)" build ARCH=native
+          make -C adjourn/src -j"$(nproc)" build ARCH=native
+
+      - name: Run baseline fastchess match
+        run: |
+          ./fastchess/fastchess \
+            -rounds 100 -games 2 -repeat -concurrency "$(nproc)" \
+            -openings file=UHO_4060_v4.epd format=epd order=random -srand 42 \
+            -engine name=Adjourn cmd="$PWD/adjourn/src/stockfish" \
+            -engine name=Stockfish cmd="$PWD/baseline/src/stockfish" \
+            -each proto=uci tc=1+0.02 option.Hash=16 option.Threads=1 \
+            -sprt elo0=0 elo1=2 alpha=0.05 beta=0.05 \
+            -ratinginterval 50 -report penta=true 2>&1 | tee fastchess.out
+          SUMMARY=$(tail -n 22 fastchess.out | tr '\n' '|')
+          echo "::notice title=Fastchess::${SUMMARY}"
